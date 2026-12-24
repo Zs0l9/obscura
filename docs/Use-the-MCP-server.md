@@ -21,8 +21,8 @@ obscura mcp
 ```
 
 For an agent that needs a smaller tool list, use `obscura mcp --slim`. It
-advertises navigate, snapshot, click, fill, evaluate, wait, markdown, and
-close, plus screenshot in render builds. Other tools can still be called by
+advertises navigate, snapshot, click, fill, press_key, select_option, evaluate,
+wait, markdown, and close, plus screenshot in render builds. Other tools can still be called by
 name, so this flag reduces tool-schema context rather than restricting access.
 It works with both stdio and HTTP; the default tool list is unchanged.
 
