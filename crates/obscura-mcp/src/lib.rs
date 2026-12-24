@@ -487,7 +487,7 @@ fn handle_tools_list(id: Value, slim: bool) -> RpcResponse {
                     "type": "object",
                     "properties": {
                         "expression": { "type": "string", "description": "JavaScript expression to evaluate; a promise it returns is awaited" },
-                        "timeoutMs": { "type": "number", "description": "How long to wait for a returned promise, in milliseconds (default: 5000)" }
+                        "timeoutMs": { "type": "number", "description": "How long to wait for a returned promise, in milliseconds (default: 5000, maximum: 30000; larger values are capped)" }
                     },
                     "required": ["expression"]
                 }
@@ -836,6 +836,7 @@ fn handle_tools_list(id: Value, slim: bool) -> RpcResponse {
     if slim {
         tools.retain(|tool| matches!(tool["name"].as_str(),
             Some("browser_navigate" | "browser_snapshot" | "browser_click" | "browser_fill"
+                | "browser_press_key" | "browser_select_option"
                 | "browser_evaluate" | "browser_wait_for" | "browser_markdown"
                 | "browser_screenshot" | "browser_close")));
     }
@@ -1259,10 +1260,18 @@ fn tool_select_option(args: &Value, state: &mut BrowserState) -> Result<String, 
     }
 }
 
+/// Upper bound for `browser_evaluate`'s `timeoutMs`. Without it a caller could pass a huge value and a
+/// `while(1){}` expression would hang the single-threaded server until the process is killed.
+const EVALUATE_MAX_TIMEOUT_MS: u64 = 30_000;
+
+fn evaluate_timeout_ms(args: &Value) -> u64 {
+    args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5_000).clamp(1, EVALUATE_MAX_TIMEOUT_MS)
+}
+
 async fn tool_evaluate(args: &Value, state: &mut BrowserState) -> Result<String, String> {
     let expression = args.get("expression").and_then(Value::as_str)
         .ok_or("Missing expression parameter")?;
-    let timeout_ms = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5_000).max(1);
+    let timeout_ms = evaluate_timeout_ms(args);
     let budget = std::time::Duration::from_millis(timeout_ms);
     std::time::Instant::now().checked_add(budget).ok_or("timeoutMs is too large")?;
     let page = state.page_mut();
@@ -3066,7 +3075,8 @@ mod tests {
             .iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
         names.sort();
         let mut expected = vec!["browser_click", "browser_close", "browser_evaluate", "browser_fill",
-            "browser_markdown", "browser_navigate", "browser_snapshot", "browser_wait_for"];
+            "browser_markdown", "browser_navigate", "browser_press_key", "browser_select_option",
+            "browser_snapshot", "browser_wait_for"];
         if cfg!(feature = "render") { expected.push("browser_screenshot"); }
         expected.sort();
         assert_eq!(names, expected);
@@ -3075,6 +3085,18 @@ mod tests {
         let hidden_call = dispatch("tools/call", json!(3),
             &json!({"name":"browser_tab_list","arguments":{}}), &mut state).await;
         assert!(hidden_call.error.is_none(), "slim is discovery, not an access restriction");
+    }
+
+    #[test]
+    fn evaluate_timeout_is_capped() {
+        assert_eq!(evaluate_timeout_ms(&json!({})), 5_000);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": 0})), 1);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": 30})), 30);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": 30_000})), 30_000);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": 30_001})), 30_000);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": 1_000_000_000u64})), 30_000);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": u64::MAX})), 30_000);
+        assert_eq!(evaluate_timeout_ms(&json!({"timeoutMs": "abc"})), 5_000);
     }
 
     #[test]
